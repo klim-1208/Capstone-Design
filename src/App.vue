@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   computed,
+  nextTick,
   onBeforeUpdate,
   onMounted,
   onUnmounted,
@@ -9,7 +10,17 @@ import {
 } from 'vue'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
-import { createWorker, PSM } from 'tesseract.js'
+import {
+  recognizeSignature as recognizeSignatureHandwriting,
+  warmUpRecognizer,
+  type RecognitionProgress,
+} from './signatureRecognizer'
+import BookReader from './BookReader.vue'
+import {
+  getAtlasGroupTransform,
+  getConstellationLineSegments,
+  getDreamConstellation,
+} from './dreamConstellations'
 
 gsap.registerPlugin(ScrollTrigger)
 
@@ -97,6 +108,8 @@ const wishSceneRef = ref<HTMLElement | null>(null)
 const finalSceneRef = ref<HTMLElement | null>(null)
 const journeySceneRef = ref<HTMLElement | null>(null)
 const journeyStageRef = ref<HTMLElement | null>(null)
+const journeyScrollRef = ref<HTMLElement | null>(null)
+const bookSceneRef = ref<HTMLElement | null>(null)
 const wishScrollRef = ref<HTMLElement | null>(null)
 const signatureCanvasRef = ref<HTMLCanvasElement | null>(null)
 const petalRefs = ref<HTMLElement[]>([])
@@ -105,7 +118,10 @@ const fallenRefs = ref<HTMLElement[]>([])
 const transitionParticleRefs = ref<HTMLElement[]>([])
 const wishParticleRefs = ref<HTMLElement[]>([])
 const journeyCardRefs = ref<HTMLElement[]>([])
-const activePage = ref<'flower' | 'wish' | 'final' | 'journey'>('flower')
+const journeyDustRefs = ref<HTMLElement[]>([])
+const mockRecognizerEnabled = ref(false)
+const recognizerLoaded = ref(false)
+const activePage = ref<'flower' | 'wish' | 'final' | 'journey' | 'book'>('flower')
 const selectedWishCardIndex = ref(0)
 const isSigning = ref(false)
 const hasSignature = ref(false)
@@ -113,6 +129,8 @@ const submittedSignatureData = ref<string | null>(null)
 const recognizedSignatureText = ref('')
 const isRecognizingSignature = ref(false)
 const finalProfileName = ref('')
+const signatureConfidence = ref(0)
+const signatureProgressMessage = ref('')
 let signatureLastPoint: SignaturePoint | null = null
 let signatureLastMidPoint: { x: number; y: number } | null = null
 let signatureLastWidth = 2.35
@@ -160,29 +178,32 @@ const fallenPetals: FallenPetalSeed[] = Array.from({ length: 52 }, (_, i) => {
 const wishStoryCards: WishStoryCard[] = [
   {
     label: 'Moonlight',
-    title: '첫 번째 숨',
-    summary: '조용한 빛이 먼저 머물고, 그다음에 길이 보입니다.',
+    title: 'First Breath',
+    summary: 'Quiet light arrives first; the path follows.',
     overline: 'Moonlight Direction',
-    focusTitle: '은은한 빛이 당신의 방향을 정합니다',
-    focusDescription: '빛의 결을 따라 걸으면 장면의 중심이 또렷해지고, 다음 이야기의 첫 문장이 열립니다.',
+    focusTitle: 'Soft light steadies your direction',
+    focusDescription:
+      'Follow the grain of the glow—the scene gathers, and the next sentence opens.',
     chips: ['quiet glow', 'north path', 'gentle tone'],
   },
   {
     label: 'Petals',
-    title: '두 번째 결',
-    summary: '흩어진 꽃잎은 아래로 내려와 기억처럼 쌓입니다.',
+    title: 'Second Grain',
+    summary: 'Petals fall and stack like quiet memory.',
     overline: 'Petal Memory',
-    focusTitle: '꽃잎은 지나간 순간을 바닥에 남깁니다',
-    focusDescription: '스크롤이 내려갈수록 꽃잎의 흐름이 쌓이고, 장면은 단순한 배경이 아닌 기억의 층을 갖게 됩니다.',
+    focusTitle: 'Petals leave the past on the floor',
+    focusDescription:
+      'As you scroll, drift gathers—background becomes layered remembrance.',
     chips: ['soft fall', 'memory bed', 'pastel echo'],
   },
   {
     label: 'Promise',
-    title: '세 번째 약속',
-    summary: '이 장면은 다음 이야기로 이어지는 숨결 같은 순간입니다.',
+    title: 'Third Promise',
+    summary: 'A breath between this beat and the next.',
     overline: 'Promise Gate',
-    focusTitle: '이 페이지는 다음 챕터로 이어지는 문입니다',
-    focusDescription: '상호작용한 요소를 따라 다음 장면으로 넘어가면 이야기의 연속성이 더 강하게 느껴집니다.',
+    focusTitle: 'This page is the door to the next chapter',
+    focusDescription:
+      'Follow the cues forward—continuity tightens when you cross the threshold.',
     chips: ['next chapter', 'portal hint', 'story link'],
   },
 ]
@@ -191,88 +212,96 @@ const journeyBooks: JourneyBook[] = [
     id: 'moonlit-garden',
     tone: 'lavender',
     label: 'Chapter I',
-    title: '달빛 정원의 비밀',
-    subtitle: 'The Moonlit Garden',
-    description: '달빛이 닿는 곳마다 피어나는 정원. 그 중심에는 오래된 약속 한 줄이 잠들어 있습니다.',
+    title: 'The Moonlit Garden',
+    subtitle: 'Secrets under silver light',
+    description:
+      'A garden blooms wherever moonlight touches; at its heart sleeps one old line of promise.',
     chapters: 7,
-    duration: '12분',
+    duration: '12 min',
     motif: 'lavender · soft glow',
   },
   {
     id: 'tide-letters',
     tone: 'blue',
     label: 'Chapter II',
-    title: '파도가 보낸 편지',
-    subtitle: 'Letters of the Tide',
-    description: '바다 끝에서 매일 같은 시간에 도착하는 푸른 편지. 답장을 적기 시작한 순간 이야기가 움직입니다.',
+    title: 'Letters from the Tide',
+    subtitle: 'Blue mail at the same hour',
+    description:
+      'Blue letters arrive from the edge of the sea, always on time. The tale moves when you begin your reply.',
     chapters: 9,
-    duration: '15분',
+    duration: '15 min',
     motif: 'blue · gentle wave',
   },
   {
     id: 'pink-lullaby',
     tone: 'pink',
     label: 'Chapter III',
-    title: '분홍빛 자장가',
-    subtitle: 'A Pink Lullaby',
-    description: '밤이 깊어질수록 또렷해지는 노랫소리를 따라가면, 잊고 있던 어린 마음과 마주하게 됩니다.',
+    title: 'A Pink Lullaby',
+    subtitle: 'Song in the deep night',
+    description:
+      'Follow the melody that grows clearer as night deepens—and meet the younger self you set aside.',
     chapters: 6,
-    duration: '10분',
+    duration: '10 min',
     motif: 'pink · quiet song',
   },
   {
     id: 'ivory-compass',
     tone: 'ivory',
     label: 'Chapter IV',
-    title: '상아빛 나침반',
-    subtitle: 'The Ivory Compass',
-    description: '바늘이 가리키는 방향은 북쪽이 아니라, 당신이 가장 다정했던 순간입니다.',
+    title: 'The Ivory Compass',
+    subtitle: 'True north is kindness',
+    description:
+      'The needle does not point north—it points to the tenderest moment you ever lived.',
     chapters: 8,
-    duration: '14분',
+    duration: '14 min',
     motif: 'ivory · steady north',
   },
   {
     id: 'gold-feather',
     tone: 'gold',
     label: 'Chapter V',
-    title: '황금빛 깃털',
-    subtitle: 'The Gilded Feather',
-    description: '하늘에서 떨어진 한 장의 깃털을 따라 날아오른 작은 영웅의 첫 번째 비행 이야기.',
+    title: 'The Gilded Feather',
+    subtitle: 'First flight of a small hero',
+    description:
+      'One feather falls from the sky; a small hero follows it into their first flight.',
     chapters: 10,
-    duration: '18분',
+    duration: '18 min',
     motif: 'gold · brave flight',
   },
   {
     id: 'lavender-bell',
     tone: 'lavender',
     label: 'Chapter VI',
-    title: '라벤더 종소리',
-    subtitle: 'The Lavender Bell',
-    description: '한 번 울리면 잊고 싶은 일이 옅어지고, 두 번 울리면 다시 만나고 싶은 사람이 떠오릅니다.',
+    title: 'The Lavender Bell',
+    subtitle: 'Two rings, two wishes',
+    description:
+      'One ring softens what you wish to forget; the second brings back someone you long to see.',
     chapters: 5,
-    duration: '9분',
+    duration: '9 min',
     motif: 'lavender · soft chime',
   },
   {
     id: 'blue-lantern',
     tone: 'blue',
     label: 'Chapter VII',
-    title: '푸른 등불 길',
-    subtitle: 'Path of Blue Lanterns',
-    description: '어두운 숲을 가로지르는 푸른 등불들. 마지막 등불 앞에 서면 비로소 길의 의미가 보입니다.',
+    title: 'Path of Blue Lanterns',
+    subtitle: 'Through the dark wood',
+    description:
+      'Blue lanterns cross the forest. Stand before the last one—and the path finally means something.',
     chapters: 8,
-    duration: '13분',
+    duration: '13 min',
     motif: 'blue · guiding light',
   },
   {
     id: 'pink-promise',
     tone: 'pink',
     label: 'Chapter VIII',
-    title: '내일에게 보내는 약속',
-    subtitle: 'A Promise to Tomorrow',
-    description: '오늘의 작은 다정함을 한 줄씩 모아 내일에게 보내는, 가장 부드러운 모험의 마지막 챕터.',
+    title: 'A Promise to Tomorrow',
+    subtitle: 'Gentle closing chapter',
+    description:
+      'Collect today’s small kindnesses line by line and send them forward—the softest adventure ends here.',
     chapters: 6,
-    duration: '11분',
+    duration: '11 min',
     motif: 'pink · soft promise',
   },
 ]
@@ -294,6 +323,55 @@ const wishScrollParticles: WishScrollParticleSeed[] = Array.from({ length: 34 },
   }
 })
 
+type JourneyDustSeed = {
+  tone: PetalTone
+  x: number
+  y: number
+  size: number
+  blur: number
+  opacity: number
+  driftX: number
+  driftY: number
+  duration: number
+  delay: number
+  twinkle: number
+}
+
+const journeyDust: JourneyDustSeed[] = Array.from({ length: 36 }, (_, i) => {
+  const tones: PetalTone[] = ['lavender', 'blue', 'pink', 'ivory', 'gold']
+  return {
+    tone: tones[i % tones.length],
+    x: (i * 13) % 100,
+    y: (i * 19) % 100,
+    size: 1.6 + (i % 6) * 1.2,
+    blur: 0.25 + (i % 5) * 0.35,
+    opacity: 0.18 + (i % 7) * 0.07,
+    driftX: -22 + (i % 9) * 6,
+    driftY: -28 + (i % 8) * 7,
+    duration: 6.5 + (i % 5) * 0.9,
+    delay: (i % 13) * 0.32,
+    twinkle: 0.45 + (i % 6) * 0.12,
+  }
+})
+
+type JourneyStarSeed = {
+  x: number
+  y: number
+  size: number
+  twinkleDelay: number
+  twinkleDuration: number
+  intensity: number
+}
+
+const journeyStars: JourneyStarSeed[] = Array.from({ length: 70 }, (_, i) => ({
+  x: (i * 53.7) % 100,
+  y: (i * 31.3) % 100,
+  size: 0.8 + (i % 5) * 0.6,
+  twinkleDelay: (i % 17) * 0.25,
+  twinkleDuration: 2.6 + (i % 7) * 0.8,
+  intensity: 0.35 + (i % 9) * 0.07,
+}))
+
 let bloomTween: gsap.core.Tween | null = null
 let glowTween: gsap.core.Tween | null = null
 let sparkleTween: gsap.core.Tween | null = null
@@ -306,6 +384,9 @@ let transitionParticleTweens: gsap.core.Animation[] = []
 let wishScrollTweens: gsap.core.Animation[] = []
 let wishScrollTriggers: ScrollTrigger[] = []
 let wishParticleAmbientTweens: gsap.core.Tween[] = []
+let journeyDustTweens: gsap.core.Tween[] = []
+let journeyMoonTween: gsap.core.Tween | null = null
+let journeyBeamTween: gsap.core.Tween | null = null
 let transitionTween: gsap.core.Timeline | null = null
 let resizeTimer: number | null = null
 let resizeHandler: (() => void) | null = null
@@ -314,6 +395,393 @@ const isTransitioning = ref(false)
 const isWishPage = computed(() => activePage.value === 'wish')
 const isFinalPage = computed(() => activePage.value === 'final')
 const isJourneyPage = computed(() => activePage.value === 'journey')
+const shouldMountBook = ref(false)
+const READ_JOURNEY_IDS_KEY = 'reve-read-journey-ids'
+const readJourneyBookIds = ref<string[]>([])
+const showReadingLogPage = ref(false)
+const showDreamConstellationPage = ref(false)
+const showDreamAtlasPage = ref(false)
+const showFinalSilhouettePage = ref(false)
+/** Volume just finished — drives the wish-sky constellation step */
+const dreamSkyBookId = ref<string | null>(null)
+
+const showAppTopbar = computed(
+  () =>
+    !showFinalSilhouettePage.value &&
+    activePage.value !== 'journey' &&
+    activePage.value !== 'book',
+)
+
+const readJourneyCount = computed(() => readJourneyBookIds.value.length)
+const allJourneysRead = computed(() => readJourneyCount.value >= journeyBooks.length)
+
+const dreamSkyBook = computed(() => {
+  const id = dreamSkyBookId.value
+  if (!id) {
+    return null
+  }
+  return journeyBooks.find((b) => b.id === id) ?? null
+})
+
+const dreamSkyConstellation = computed(() => {
+  const id = dreamSkyBookId.value
+  if (!id) {
+    return undefined
+  }
+  return getDreamConstellation(id)
+})
+
+const dreamSkyLineSegments = computed(() => {
+  const spec = dreamSkyConstellation.value
+  if (!spec) {
+    return [] as {
+      key: string
+      x1: number
+      y1: number
+      x2: number
+      y2: number
+      len: number
+    }[]
+  }
+  return spec.edges.map(([a, b], i) => {
+    const p = spec.stars[a]
+    const q = spec.stars[b]
+    const len = Math.max(0.01, Math.hypot(q.x - p.x, q.y - p.y))
+    return {
+      key: `${spec.bookId}-${a}-${b}-${i}`,
+      x1: p.x,
+      y1: p.y,
+      x2: q.x,
+      y2: q.y,
+      len,
+    }
+  })
+})
+
+const finalSilhouetteStars = [
+  { x: 110, y: 28 },
+  { x: 92, y: 36 },
+  { x: 82, y: 52 },
+  { x: 86, y: 70 },
+  { x: 124, y: 36 },
+  { x: 132, y: 52 },
+  { x: 122, y: 70 },
+  { x: 114, y: 86 },
+  { x: 92, y: 96 },
+  { x: 128, y: 94 },
+  { x: 130, y: 40 },
+  { x: 150, y: 56 },
+  { x: 152, y: 78 },
+  { x: 102, y: 112 },
+  { x: 120, y: 112 },
+  { x: 94, y: 134 },
+  { x: 128, y: 134 },
+  { x: 70, y: 170 },
+  { x: 148, y: 170 },
+  { x: 84, y: 198 },
+  { x: 112, y: 206 },
+  { x: 140, y: 198 },
+  { x: 60, y: 130 },
+  { x: 50, y: 158 },
+  { x: 166, y: 128 },
+  { x: 174, y: 156 },
+  { x: 102, y: 238 },
+  { x: 96, y: 272 },
+  { x: 88, y: 288 },
+  { x: 122, y: 238 },
+  { x: 128, y: 272 },
+  { x: 136, y: 288 },
+]
+
+const finalSilhouetteEdges: [number, number][] = [
+  [0, 1],
+  [1, 2],
+  [2, 3],
+  [3, 6],
+  [6, 5],
+  [5, 4],
+  [4, 0],
+  [6, 7],
+  [7, 8],
+  [7, 9],
+  [4, 10],
+  [10, 11],
+  [11, 12],
+  [7, 13],
+  [7, 14],
+  [13, 15],
+  [14, 16],
+  [15, 17],
+  [16, 18],
+  [17, 19],
+  [19, 20],
+  [20, 21],
+  [21, 18],
+  [13, 22],
+  [22, 23],
+  [14, 24],
+  [24, 25],
+  [20, 26],
+  [26, 27],
+  [27, 28],
+  [20, 29],
+  [29, 30],
+  [30, 31],
+]
+
+const finalSilhouetteLineSegments = computed(() =>
+  finalSilhouetteEdges
+    .map(([a, b], i) => {
+      const p = finalSilhouetteStars[a]
+      const q = finalSilhouetteStars[b]
+      if (!p || !q) {
+        return null
+      }
+      const len = Math.max(0.01, Math.hypot(q.x - p.x, q.y - p.y))
+      return {
+        key: `final-silhouette-${a}-${b}-${i}`,
+        x1: p.x,
+        y1: p.y,
+        x2: q.x,
+        y2: q.y,
+        len,
+      }
+    })
+    .filter((seg): seg is { key: string; x1: number; y1: number; x2: number; y2: number; len: number } => Boolean(seg)),
+)
+
+function loadReadJourneyIds(): void {
+  try {
+    const raw = localStorage.getItem(READ_JOURNEY_IDS_KEY)
+    if (!raw) {
+      return
+    }
+    const parsed = JSON.parse(raw) as unknown
+    if (Array.isArray(parsed)) {
+      readJourneyBookIds.value = parsed.filter((x): x is string => typeof x === 'string')
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function persistReadJourneyIds(): void {
+  try {
+    localStorage.setItem(READ_JOURNEY_IDS_KEY, JSON.stringify(readJourneyBookIds.value))
+  } catch {
+    /* ignore */
+  }
+}
+
+function markJourneyBookRead(id: string): void {
+  if (!readJourneyBookIds.value.includes(id)) {
+    readJourneyBookIds.value = [...readJourneyBookIds.value, id]
+    persistReadJourneyIds()
+  }
+}
+
+function isJourneyBookRead(id: string): boolean {
+  return readJourneyBookIds.value.includes(id)
+}
+
+function atlasSegments(bookId: string) {
+  return getConstellationLineSegments(getDreamConstellation(bookId))
+}
+
+function atlasStars(bookId: string) {
+  return getDreamConstellation(bookId).stars
+}
+
+function atlasGroupTransform(index: number): string {
+  return getAtlasGroupTransform(index)
+}
+
+function animateDreamAtlasEntrance(): void {
+  gsap.fromTo(
+    '.dream-atlas-inner',
+    { autoAlpha: 0, y: 18 },
+    { autoAlpha: 1, y: 0, duration: 0.62, ease: 'power2.out' },
+  )
+
+  gsap.fromTo(
+    '.dream-atlas-caption > *',
+    { autoAlpha: 0, y: 8 },
+    {
+      autoAlpha: 1,
+      y: 0,
+      duration: 0.48,
+      stagger: 0.08,
+      ease: 'power2.out',
+      delay: 0.28,
+    },
+  )
+
+  const latestId = dreamSkyBookId.value
+  const orderedReadIds = journeyBooks
+    .map((b) => b.id)
+    .filter((id) => readJourneyBookIds.value.includes(id))
+    .filter((id) => id !== latestId)
+  if (latestId && readJourneyBookIds.value.includes(latestId)) {
+    orderedReadIds.push(latestId)
+  }
+
+  orderedReadIds.forEach((bookId, gi) => {
+    const group = document.querySelector<SVGGElement>(
+      `.dream-atlas-group[data-book-id="${bookId}"]`,
+    )
+    if (!group) {
+      return
+    }
+    const lines = group.querySelectorAll<SVGLineElement>('.dream-atlas-lit-line')
+    const stars = group.querySelectorAll<SVGCircleElement>('.dream-atlas-lit-star')
+    const baseDelay = 0.75 + gi * 0.26
+
+    lines.forEach((lineEl, i) => {
+      const len = Number(lineEl.dataset.len ?? 0)
+      gsap.fromTo(
+        lineEl,
+        { strokeDashoffset: len },
+        {
+          strokeDashoffset: 0,
+          duration: 0.7,
+          ease: 'power2.inOut',
+          delay: baseDelay + i * 0.032,
+        },
+      )
+    })
+
+    gsap.fromTo(
+      stars,
+      { scale: 0, opacity: 0 },
+      {
+        scale: 1,
+        opacity: 1,
+        duration: 0.36,
+        stagger: 0.04,
+        ease: 'back.out(2.1)',
+        delay: baseDelay + 0.18,
+      },
+    )
+  })
+}
+
+function animateFinalSilhouetteEntrance(): void {
+  gsap.fromTo(
+    '.final-silhouette-inner',
+    { autoAlpha: 0, y: 18 },
+    { autoAlpha: 1, y: 0, duration: 0.72, ease: 'power3.out' },
+  )
+
+  gsap.fromTo(
+    '.final-silhouette-figure',
+    { autoAlpha: 0, scale: 0.98, y: 12 },
+    { autoAlpha: 1, scale: 1, y: 0, duration: 0.9, ease: 'power3.out', delay: 0.1 },
+  )
+
+  gsap.fromTo(
+    '.final-silhouette-panel > *',
+    { autoAlpha: 0, y: 10 },
+    {
+      autoAlpha: 1,
+      y: 0,
+      duration: 0.5,
+      stagger: 0.08,
+      ease: 'power2.out',
+      delay: 0.5,
+    },
+  )
+}
+
+function animateDreamConstellationEntrance(): void {
+  gsap.fromTo(
+    '.dream-sky-inner',
+    { autoAlpha: 0, y: 20 },
+    { autoAlpha: 1, y: 0, duration: 0.78, ease: 'power3.out' },
+  )
+
+  const lineEls = document.querySelectorAll<SVGLineElement>('.dream-line')
+  lineEls.forEach((lineEl, i) => {
+    const len = Number(lineEl.dataset.len ?? 0)
+    gsap.fromTo(
+      lineEl,
+      { strokeDashoffset: len },
+      {
+        strokeDashoffset: 0,
+        duration: 1.15,
+        ease: 'power2.inOut',
+        delay: 0.12 + i * 0.055,
+      },
+    )
+  })
+
+  gsap.fromTo(
+    '.dream-star',
+    { scale: 0, opacity: 0 },
+    {
+      scale: 1,
+      opacity: 1,
+      duration: 0.42,
+      stagger: 0.065,
+      ease: 'back.out(2.2)',
+      delay: 0.18,
+    },
+  )
+  gsap.fromTo(
+    '.dream-sky-caption-block > *',
+    { autoAlpha: 0, y: 10 },
+    {
+      autoAlpha: 1,
+      y: 0,
+      duration: 0.52,
+      stagger: 0.09,
+      ease: 'power2.out',
+      delay: 0.62,
+    },
+  )
+}
+
+function animateReadingLogEntrance(): void {
+  gsap.fromTo(
+    '.reading-log-shelf-inner',
+    { autoAlpha: 0, y: 28 },
+    { autoAlpha: 1, y: 0, duration: 0.72, ease: 'power3.out' },
+  )
+  gsap.fromTo(
+    '.reading-log-slot',
+    { autoAlpha: 0, x: -14 },
+    {
+      autoAlpha: 1,
+      x: 0,
+      duration: 0.48,
+      stagger: 0.065,
+      ease: 'power2.out',
+      delay: 0.08,
+    },
+  )
+  gsap.fromTo(
+    '.reading-log-slot.is-read .reading-log-title',
+    { clipPath: 'inset(0 100% 0 0)' },
+    {
+      clipPath: 'inset(0 0% 0 0)',
+      duration: 0.58,
+      stagger: 0.085,
+      ease: 'power2.out',
+      delay: 0.38,
+    },
+  )
+  gsap.fromTo(
+    '.reading-log-slot.is-read .reading-log-ink',
+    { scaleX: 0 },
+    {
+      scaleX: 1,
+      duration: 0.45,
+      stagger: 0.085,
+      ease: 'power2.out',
+      delay: 0.42,
+    },
+  )
+}
+
 const selectedWishCard = computed(() => wishStoryCards[selectedWishCardIndex.value])
 const journeyActiveIndex = ref(0)
 const selectedJourneyBook = computed(() => journeyBooks[journeyActiveIndex.value])
@@ -323,6 +791,9 @@ let journeyPointerLastX = 0
 let journeyPointerId: number | null = null
 let journeyWheelLockUntil = 0
 let journeyKeyHandler: ((event: KeyboardEvent) => void) | null = null
+let journeyDragOffset = 0
+let journeyDragRaf: number | null = null
+let journeyDragDelta = 0
 
 const setPetalRef = (el: Element | ComponentPublicInstance | null): void => {
   if (el instanceof HTMLElement) {
@@ -357,6 +828,12 @@ const setWishParticleRef = (el: Element | ComponentPublicInstance | null): void 
 const setJourneyCardRef = (el: Element | ComponentPublicInstance | null): void => {
   if (el instanceof HTMLElement) {
     journeyCardRefs.value.push(el)
+  }
+}
+
+const setJourneyDustRef = (el: Element | ComponentPublicInstance | null): void => {
+  if (el instanceof HTMLElement) {
+    journeyDustRefs.value.push(el)
   }
 }
 
@@ -541,6 +1018,8 @@ const clearSignature = (): void => {
   configureSignatureBrush(ctx)
   hasSignature.value = false
   recognizedSignatureText.value = ''
+  signatureConfidence.value = 0
+  signatureProgressMessage.value = ''
   signatureLastPoint = null
   signatureLastMidPoint = null
 }
@@ -553,139 +1032,41 @@ const toProfileName = (recognized: string): string => {
   return recognized
 }
 
-const getSignatureBounds = (
-  imageData: Uint8ClampedArray,
-  width: number,
-  height: number,
-): { minX: number; minY: number; maxX: number; maxY: number } | null => {
-  let minX = width
-  let minY = height
-  let maxX = -1
-  let maxY = -1
-
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const idx = (y * width + x) * 4
-      const alpha = imageData[idx + 3]
-      if (alpha < 8) {
-        continue
-      }
-
-      minX = Math.min(minX, x)
-      minY = Math.min(minY, y)
-      maxX = Math.max(maxX, x)
-      maxY = Math.max(maxY, y)
-    }
-  }
-
-  if (maxX < 0 || maxY < 0) {
-    return null
-  }
-
-  return { minX, minY, maxX, maxY }
+const handleRecognizerProgress = (progress: RecognitionProgress): void => {
+  signatureProgressMessage.value = progress.message
 }
 
-const buildSignatureOcrCanvas = (canvas: HTMLCanvasElement): HTMLCanvasElement | null => {
-  const sourceCtx = canvas.getContext('2d')
-  if (!sourceCtx) {
-    return null
+const toggleMockRecognizer = (enabled = undefined as boolean | undefined): void => {
+  // toggle or set explicitly
+  if (typeof enabled === 'boolean') {
+    mockRecognizerEnabled.value = enabled
+  } else {
+    mockRecognizerEnabled.value = !mockRecognizerEnabled.value
   }
-
-  const sourceImage = sourceCtx.getImageData(0, 0, canvas.width, canvas.height)
-  const bounds = getSignatureBounds(sourceImage.data, canvas.width, canvas.height)
-  if (!bounds) {
-    return null
-  }
-
-  const pad = Math.max(14, Math.floor(Math.min(canvas.width, canvas.height) * 0.02))
-  const cropX = Math.max(0, bounds.minX - pad)
-  const cropY = Math.max(0, bounds.minY - pad)
-  const cropW = Math.min(canvas.width - cropX, bounds.maxX - bounds.minX + pad * 2)
-  const cropH = Math.min(canvas.height - cropY, bounds.maxY - bounds.minY + pad * 2)
-
-  const cropped = document.createElement('canvas')
-  cropped.width = Math.max(1, cropW)
-  cropped.height = Math.max(1, cropH)
-
-  const croppedCtx = cropped.getContext('2d')
-  if (!croppedCtx) {
-    return null
-  }
-
-  croppedCtx.fillStyle = '#ffffff'
-  croppedCtx.fillRect(0, 0, cropped.width, cropped.height)
-  croppedCtx.drawImage(canvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH)
-
-  const scale = 3
-  const output = document.createElement('canvas')
-  output.width = Math.max(1, Math.floor(cropped.width * scale))
-  output.height = Math.max(1, Math.floor(cropped.height * scale))
-
-  const outputCtx = output.getContext('2d')
-  if (!outputCtx) {
-    return null
-  }
-
-  outputCtx.fillStyle = '#ffffff'
-  outputCtx.fillRect(0, 0, output.width, output.height)
-  outputCtx.drawImage(cropped, 0, 0, output.width, output.height)
-
-  const image = outputCtx.getImageData(0, 0, output.width, output.height)
-  const pixels = image.data
-
-  for (let i = 0; i < pixels.length; i += 4) {
-    const luminance = pixels[i] * 0.2126 + pixels[i + 1] * 0.7152 + pixels[i + 2] * 0.0722
-    const value = luminance > 205 ? 255 : 0
-    pixels[i] = value
-    pixels[i + 1] = value
-    pixels[i + 2] = value
-    pixels[i + 3] = 255
-  }
-
-  outputCtx.putImageData(image, 0, 0)
-  return output
+  // expose to global so recognizer can detect it
+  // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+  // @ts-ignore
+  if (typeof window !== 'undefined') window.__REVE_MOCK_RECOGNIZER = mockRecognizerEnabled.value
 }
 
-const normalizeOcrText = (value: string): string => value.toUpperCase().replace(/[^A-Z]/g, '')
-
-const recognizeSignature = async (canvas: HTMLCanvasElement): Promise<string> => {
-  const ocrCanvas = buildSignatureOcrCanvas(canvas)
-  if (!ocrCanvas) {
-    return 'UNREADABLE'
+const onMockRecognizerChange = (event: Event): void => {
+  const input = event.target
+  if (!(input instanceof HTMLInputElement)) {
+    return
   }
+  toggleMockRecognizer(input.checked)
+}
 
-  const psmModes = [PSM.SINGLE_WORD, PSM.SINGLE_LINE]
-  let best = { text: '', score: -1 }
-
-  const worker = await createWorker('eng')
-
+const loadRecognizer = async (): Promise<void> => {
   try {
-    for (const psm of psmModes) {
-      try {
-        await worker.setParameters({
-          tessedit_pageseg_mode: psm,
-          tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
-          user_defined_dpi: '300',
-        })
-
-        const { data } = await worker.recognize(ocrCanvas)
-
-        const normalized = normalizeOcrText(data.text)
-        const confidence = typeof data.confidence === 'number' ? data.confidence : 0
-        const score = confidence + normalized.length * 2
-
-        if (score > best.score) {
-          best = { text: normalized, score }
-        }
-      } catch {
-        // Skip failed pass and keep best from other mode.
-      }
-    }
-  } finally {
-    await worker.terminate()
+    recognizerLoaded.value = false
+    await warmUpRecognizer(handleRecognizerProgress)
+    recognizerLoaded.value = true
+    signatureProgressMessage.value = 'Recognizer warmed up'
+  } catch (e) {
+    signatureProgressMessage.value = 'Recognizer failed to load'
+    recognizerLoaded.value = false
   }
-
-  return best.text || 'UNREADABLE'
 }
 
 const clearAnimations = (): void => {
@@ -715,6 +1096,12 @@ const clearAnimations = (): void => {
   wishScrollTriggers = []
   wishParticleAmbientTweens.forEach((tween) => tween.kill())
   wishParticleAmbientTweens = []
+  journeyDustTweens.forEach((tween) => tween.kill())
+  journeyDustTweens = []
+  journeyMoonTween?.kill()
+  journeyMoonTween = null
+  journeyBeamTween?.kill()
+  journeyBeamTween = null
 }
 
 const selectWishCard = (index: number): void => {
@@ -797,7 +1184,7 @@ const setupWishScrollAnimations = (): void => {
     })
   }
 
-  const revealBlocks = gsap.utils.toArray<HTMLElement>('.wish-block:not(.wish-hero)')
+  const revealBlocks = gsap.utils.toArray<HTMLElement>('.wish-block:not(.wish-signature-hero)')
 
   gsap.set(revealBlocks, {
     autoAlpha: 0,
@@ -852,7 +1239,7 @@ const setupWishScrollAnimations = (): void => {
     }
   }
 
-  const heroTween = gsap.to('.wish-hero', {
+  const heroTween = gsap.to('.wish-signature-hero', {
     yPercent: -6,
     ease: 'none',
     scrollTrigger: {
@@ -938,14 +1325,15 @@ const setupWishScrollAnimations = (): void => {
   ScrollTrigger.refresh()
 }
 
-const layoutJourneyCards = (animated = true): void => {
+const layoutJourneyCards = (animated = true, dragOffset = 0): void => {
   const cards = journeyCardRefs.value
   const total = cards.length
   if (total === 0) {
     return
   }
 
-  const center = journeyActiveIndex.value
+  const center = journeyActiveIndex.value + dragOffset
+  const focusIndex = Math.round(center)
   const stageWidth = journeyStageRef.value?.getBoundingClientRect().width ?? 960
   const spread = Math.min(220, Math.max(150, stageWidth / 5.6))
 
@@ -961,9 +1349,9 @@ const layoutJourneyCards = (animated = true): void => {
     const opacity = visible ? Math.max(0.04, 1 - absOffset * 0.28) : 0
     const rotateY = offset * -16
     const z = 200 - absOffset * 10
-    const blur = absOffset === 0 ? 0 : Math.min(6, absOffset * 1.6)
 
-    gsap.to(card, {
+    // Avoid animated filter blur (full reraster each frame); depth reads from scale + opacity only.
+    const motion: gsap.TweenVars = {
       xPercent: -50,
       yPercent: -50,
       x,
@@ -971,12 +1359,20 @@ const layoutJourneyCards = (animated = true): void => {
       opacity,
       rotateY,
       zIndex: z,
-      filter: `blur(${blur}px)`,
-      duration: animated ? 0.85 : 0,
-      ease: 'power3.out',
-      pointerEvents: absOffset === 0 ? 'auto' : 'none',
-      overwrite: 'auto',
-    })
+      pointerEvents: i === focusIndex ? 'auto' : 'none',
+      force3D: true,
+    }
+
+    if (animated) {
+      gsap.to(card, {
+        ...motion,
+        overwrite: 'auto',
+        duration: 0.55,
+        ease: 'power2.out',
+      })
+    } else {
+      gsap.set(card, motion)
+    }
   })
 }
 
@@ -1004,6 +1400,7 @@ const handleJourneyPointerDown = (event: PointerEvent): void => {
   journeyPointerActive = true
   journeyPointerStartX = event.clientX
   journeyPointerLastX = event.clientX
+  journeyDragDelta = 0
   journeyPointerId = event.pointerId
   journeyStageRef.value.setPointerCapture(event.pointerId)
 }
@@ -1011,19 +1408,40 @@ const handleJourneyPointerDown = (event: PointerEvent): void => {
 const handleJourneyPointerMove = (event: PointerEvent): void => {
   if (!journeyPointerActive) return
   journeyPointerLastX = event.clientX
+  journeyDragDelta = journeyPointerLastX - journeyPointerStartX
+
+  if (journeyDragRaf !== null) {
+    return
+  }
+  journeyDragRaf = window.requestAnimationFrame(() => {
+    journeyDragRaf = null
+    if (!journeyPointerActive) return
+
+    const stageWidth = journeyStageRef.value?.getBoundingClientRect().width ?? 960
+    const step = Math.max(60, Math.min(160, stageWidth / 8))
+    const drag = Math.max(-1.5, Math.min(1.5, -journeyDragDelta / step))
+    journeyDragOffset = drag
+    layoutJourneyCards(false, journeyDragOffset)
+  })
 }
 
 const handleJourneyPointerUp = (event: PointerEvent): void => {
   if (!journeyPointerActive) return
   const stage = journeyStageRef.value
   const total = journeyCardRefs.value.length
-  const delta = journeyPointerLastX - journeyPointerStartX
+  const delta = journeyDragDelta
 
   journeyPointerActive = false
   if (stage && journeyPointerId !== null && stage.hasPointerCapture(journeyPointerId)) {
     stage.releasePointerCapture(journeyPointerId)
   }
   journeyPointerId = null
+  journeyDragDelta = 0
+
+  if (journeyDragRaf !== null) {
+    window.cancelAnimationFrame(journeyDragRaf)
+    journeyDragRaf = null
+  }
 
   if (total === 0) return
 
@@ -1031,22 +1449,30 @@ const handleJourneyPointerUp = (event: PointerEvent): void => {
   const step = Math.max(60, Math.min(160, stageWidth / 8))
 
   if (Math.abs(delta) < 24) {
+    journeyDragOffset = 0
+    layoutJourneyCards(true)
     return
   }
 
   const stepsRaw = Math.round(-delta / step)
   const steps = Math.max(-3, Math.min(3, stepsRaw))
   if (steps === 0) {
+    journeyDragOffset = 0
     journeyGoTo(journeyActiveIndex.value + (delta < 0 ? 1 : -1))
   } else {
+    journeyDragOffset = 0
     journeyGoTo(journeyActiveIndex.value + steps)
   }
   void event
 }
 
 const handleJourneyWheel = (event: WheelEvent): void => {
-  if (isTransitioning.value || !isJourneyPage.value) return
+  if (!isJourneyPage.value) return
+  // On the journey carousel, wheel adjusts selection—not page scroll.
   event.preventDefault()
+  event.stopPropagation()
+  if (isTransitioning.value) return
+
   const now = performance.now()
   if (now < journeyWheelLockUntil) return
 
@@ -1075,10 +1501,29 @@ const prepareJourneyScene = (): void => {
   layoutJourneyCards(false)
 }
 
+/** Keep flower / wish copy from bleeding through during journey transitions. */
+const concealUnderlyingScenes = (): void => {
+  storyTextTween?.pause(0)
+  gsap.set('.story-text', { autoAlpha: 0 })
+  gsap.set('.petal-scene', { autoAlpha: 0 })
+  gsap.set('.wish-scene', { autoAlpha: 0 })
+  gsap.set('.final-scene', { autoAlpha: 0 })
+}
+
 const startJourneyScene = (): void => {
   if (!journeySceneRef.value) return
 
+  concealUnderlyingScenes()
   prepareJourneyScene()
+
+  gsap.set('.journey-shell', {
+    autoAlpha: 1,
+    y: 0,
+  })
+
+  if (journeyScrollRef.value) {
+    journeyScrollRef.value.scrollTop = 0
+  }
 
   gsap.fromTo(
     '.journey-aurora-orb',
@@ -1091,6 +1536,85 @@ const startJourneyScene = (): void => {
     { autoAlpha: 0, y: 18 },
     { autoAlpha: 1, y: 0, duration: 0.7, stagger: 0.06, ease: 'power2.out', delay: 0.18 },
   )
+
+  gsap.fromTo(
+    '.journey-moon',
+    { autoAlpha: 0, scale: 0.7, y: -24 },
+    { autoAlpha: 1, scale: 1, y: 0, duration: 1.8, ease: 'sine.out' },
+  )
+
+  gsap.fromTo(
+    '.journey-light-beam',
+    { autoAlpha: 0, scaleY: 0.6 },
+    { autoAlpha: 1, scaleY: 1, duration: 1.6, ease: 'sine.out', delay: 0.4 },
+  )
+
+  gsap.fromTo(
+    '.journey-pedestal',
+    { autoAlpha: 0, scale: 0.85 },
+    { autoAlpha: 1, scale: 1, duration: 1.4, ease: 'sine.out', delay: 0.55 },
+  )
+
+  // Moon glow breathing loop
+  journeyMoonTween?.kill()
+  journeyMoonTween = gsap.to('.journey-moon-glow', {
+    scale: 1.08,
+    opacity: 0.95,
+    duration: 4.2,
+    repeat: -1,
+    yoyo: true,
+    ease: 'sine.inOut',
+  })
+
+  // Light beam drift
+  journeyBeamTween?.kill()
+  journeyBeamTween = gsap.to('.journey-light-beam', {
+    opacity: 0.62,
+    scaleY: 1.06,
+    duration: 5.4,
+    repeat: -1,
+    yoyo: true,
+    ease: 'sine.inOut',
+  })
+
+  // Dust motes ambient drift
+  journeyDustTweens.forEach((tween) => tween.kill())
+  journeyDustTweens = []
+
+  if (journeyDustRefs.value.length > 0) {
+    gsap.set(journeyDustRefs.value, {
+      autoAlpha: (index: number) => journeyDust[index].opacity,
+      xPercent: -50,
+      yPercent: -50,
+    })
+
+    journeyDustRefs.value.forEach((dust, index) => {
+      const seed = journeyDust[index]
+
+      const driftTween = gsap.to(dust, {
+        x: `+=${seed.driftX}`,
+        y: `+=${seed.driftY}`,
+        duration: seed.duration,
+        delay: seed.delay,
+        repeat: -1,
+        yoyo: true,
+        ease: 'sine.inOut',
+      })
+      journeyDustTweens.push(driftTween)
+
+      const twinkleTween = gsap.to(dust, {
+        autoAlpha: Math.min(0.95, seed.opacity + seed.twinkle),
+        duration: 1.6 + (index % 5) * 0.4,
+        delay: seed.delay * 0.5,
+        repeat: -1,
+        yoyo: true,
+        ease: 'sine.inOut',
+      })
+      journeyDustTweens.push(twinkleTween)
+    })
+  }
+
+  // Star twinkle stays on CSS (no GSAP tweens → lighter CPU)
 }
 
 const prepareFlowerScene = (): void => {
@@ -1120,6 +1644,12 @@ const prepareFlowerScene = (): void => {
     scale: 1.06,
     yPercent: 8,
     filter: 'blur(16px)',
+  })
+  gsap.set('.book-scene', {
+    autoAlpha: 0,
+    scale: 1.04,
+    yPercent: 6,
+    filter: 'blur(14px)',
   })
 }
 
@@ -1384,11 +1914,15 @@ const submitSignature = async (): Promise<void> => {
   }
 
   isRecognizingSignature.value = true
+  signatureProgressMessage.value = ''
   submittedSignatureData.value = canvas ? canvas.toDataURL('image/png') : null
   try {
-    recognizedSignatureText.value = await recognizeSignature(canvas)
+    const result = await recognizeSignatureHandwriting(canvas, handleRecognizerProgress)
+    recognizedSignatureText.value = result.text
+    signatureConfidence.value = result.confidence
   } catch {
     recognizedSignatureText.value = 'UNREADABLE'
+    signatureConfidence.value = 0
   } finally {
     isRecognizingSignature.value = false
   }
@@ -1452,11 +1986,37 @@ const submitSignature = async (): Promise<void> => {
     }, 0.64)
 }
 
+const devJumpToJourney = (): void => {
+  if (isTransitioning.value || !journeySceneRef.value) {
+    return
+  }
+
+  concealUnderlyingScenes()
+  gsap.set('.book-scene', { autoAlpha: 0 })
+  gsap.set(journeySceneRef.value, {
+    autoAlpha: 1,
+    scale: 1,
+    yPercent: 0,
+    filter: 'blur(0px)',
+  })
+  gsap.set('.journey-shell', { autoAlpha: 1, y: 0, opacity: 1 })
+  activePage.value = 'journey'
+  hasTransitioned.value = true
+  shouldMountBook.value = false
+  showReadingLogPage.value = false
+  showDreamConstellationPage.value = false
+  showDreamAtlasPage.value = false
+  showFinalSilhouettePage.value = false
+  dreamSkyBookId.value = null
+  startJourneyScene()
+}
+
 const beginJourneyFromFinal = (): void => {
   if (isTransitioning.value || !finalSceneRef.value || !journeySceneRef.value) {
     return
   }
 
+  concealUnderlyingScenes()
   isTransitioning.value = true
   journeyActiveIndex.value = 0
 
@@ -1508,6 +2068,372 @@ const beginJourneyFromFinal = (): void => {
     }, 0.5)
 }
 
+const openBookFromJourney = (): void => {
+  if (isTransitioning.value || !journeySceneRef.value || !bookSceneRef.value) {
+    return
+  }
+
+  isTransitioning.value = true
+  showReadingLogPage.value = false
+  showDreamConstellationPage.value = false
+  showDreamAtlasPage.value = false
+  showFinalSilhouettePage.value = false
+  dreamSkyBookId.value = null
+  shouldMountBook.value = true
+
+  transitionTween?.kill()
+  transitionTween = gsap.timeline({
+    defaults: { ease: 'power3.inOut' },
+    onComplete: () => {
+      activePage.value = 'book'
+      isTransitioning.value = false
+      hasTransitioned.value = true
+    },
+  })
+
+  gsap.set(bookSceneRef.value, {
+    autoAlpha: 0,
+    scale: 1.04,
+    yPercent: 6,
+    filter: 'blur(14px)',
+  })
+
+  transitionTween
+    .to('.journey-shell', {
+      y: -32,
+      opacity: 0,
+      duration: 0.55,
+      ease: 'power2.in',
+    }, 0)
+    .to('.journey-scene', {
+      autoAlpha: 0,
+      scale: 0.96,
+      filter: 'blur(16px)',
+      duration: 0.78,
+    }, 0.1)
+    .to(bookSceneRef.value, {
+      autoAlpha: 1,
+      scale: 1,
+      yPercent: 0,
+      filter: 'blur(0px)',
+      duration: 0.95,
+      ease: 'power3.out',
+    }, 0.34)
+}
+
+const closeBookToJourney = (payload?: { completed?: boolean }): void => {
+  if (isTransitioning.value || !journeySceneRef.value || !bookSceneRef.value) {
+    return
+  }
+
+  const completed = payload?.completed ?? false
+  if (completed) {
+    markJourneyBookRead(selectedJourneyBook.value.id)
+    dreamSkyBookId.value = selectedJourneyBook.value.id
+  }
+
+  concealUnderlyingScenes()
+  isTransitioning.value = true
+  transitionTween?.kill()
+
+  gsap.set(journeySceneRef.value, {
+    autoAlpha: 0,
+    scale: 1.04,
+    yPercent: 8,
+    filter: 'blur(14px)',
+  })
+
+  if (!completed) {
+    transitionTween = gsap.timeline({
+      defaults: { ease: 'power3.inOut' },
+      onComplete: () => {
+        activePage.value = 'journey'
+        isTransitioning.value = false
+        hasTransitioned.value = true
+        shouldMountBook.value = false
+        showReadingLogPage.value = false
+        showDreamConstellationPage.value = false
+        showDreamAtlasPage.value = false
+        showFinalSilhouettePage.value = false
+        dreamSkyBookId.value = null
+        startJourneyScene()
+      },
+    })
+
+    transitionTween
+      .to(bookSceneRef.value, {
+        autoAlpha: 0,
+        scale: 1.04,
+        yPercent: 6,
+        filter: 'blur(14px)',
+        duration: 0.7,
+      }, 0)
+      .to(journeySceneRef.value, {
+        autoAlpha: 1,
+        scale: 1,
+        yPercent: 0,
+        filter: 'blur(0px)',
+        duration: 0.85,
+        ease: 'power3.out',
+      }, 0.28)
+    return
+  }
+
+  gsap.set(bookSceneRef.value, {
+    autoAlpha: 1,
+    scale: 1,
+    yPercent: 0,
+    filter: 'blur(0px)',
+  })
+
+  transitionTween = gsap.timeline({
+    defaults: { ease: 'power3.inOut' },
+  })
+
+  transitionTween
+    .to('.book-reader', {
+      autoAlpha: 0,
+      y: -14,
+      duration: 0.55,
+      ease: 'power2.in',
+    }, 0)
+    .call(() => {
+      shouldMountBook.value = false
+    })
+    .call(() => {
+      nextTick(() => {
+        showReadingLogPage.value = true
+        nextTick(() => {
+          animateReadingLogEntrance()
+          isTransitioning.value = false
+          hasTransitioned.value = true
+        })
+      })
+    })
+}
+
+const dismissReadingLogToDreamSky = (): void => {
+  if (isTransitioning.value || !bookSceneRef.value) {
+    return
+  }
+
+  isTransitioning.value = true
+  transitionTween?.kill()
+
+  transitionTween = gsap.timeline({
+    defaults: { ease: 'power3.inOut' },
+  })
+
+  transitionTween
+    .to('.reading-log-shelf', {
+      autoAlpha: 0,
+      y: -22,
+      duration: 0.52,
+      ease: 'power2.in',
+    }, 0)
+    .call(() => {
+      showReadingLogPage.value = false
+      nextTick(() => {
+        showDreamConstellationPage.value = true
+        nextTick(() => {
+          animateDreamConstellationEntrance()
+          isTransitioning.value = false
+        })
+      })
+    })
+}
+
+const dismissDreamSkyToAtlas = (): void => {
+  if (isTransitioning.value || !bookSceneRef.value) {
+    return
+  }
+
+  isTransitioning.value = true
+  transitionTween?.kill()
+
+  showDreamConstellationPage.value = false
+  showDreamAtlasPage.value = false
+
+  activePage.value = 'book'
+  gsap.set(bookSceneRef.value, {
+    autoAlpha: 1,
+    scale: 1,
+    yPercent: 0,
+    filter: 'blur(0px)',
+  })
+
+  if (allJourneysRead.value) {
+    nextTick(() => {
+      showFinalSilhouettePage.value = true
+      nextTick(() => {
+        animateFinalSilhouetteEntrance()
+        isTransitioning.value = false
+      })
+    })
+    return
+  }
+
+  nextTick(() => {
+    showDreamAtlasPage.value = true
+    nextTick(() => {
+      animateDreamAtlasEntrance()
+      isTransitioning.value = false
+    })
+  })
+}
+
+const dismissDreamAtlasToJourney = (): void => {
+  if (isTransitioning.value || !bookSceneRef.value) {
+    return
+  }
+
+  if (allJourneysRead.value) {
+    isTransitioning.value = true
+    transitionTween?.kill()
+
+    transitionTween = gsap.timeline({
+      defaults: { ease: 'power3.inOut' },
+    })
+
+    transitionTween
+      .to('.dream-atlas', {
+        autoAlpha: 0,
+        y: -16,
+        duration: 0.5,
+        ease: 'power2.in',
+      }, 0)
+      .call(() => {
+        showDreamAtlasPage.value = false
+        activePage.value = 'book'
+        if (bookSceneRef.value) {
+          gsap.set(bookSceneRef.value, {
+            autoAlpha: 1,
+            scale: 1,
+            yPercent: 0,
+            filter: 'blur(0px)',
+          })
+        }
+        nextTick(() => {
+          showFinalSilhouettePage.value = true
+          nextTick(() => {
+            animateFinalSilhouetteEntrance()
+            isTransitioning.value = false
+          })
+        })
+      })
+    return
+  }
+
+  if (!journeySceneRef.value) {
+    return
+  }
+
+  isTransitioning.value = true
+  transitionTween?.kill()
+
+  transitionTween = gsap.timeline({
+    defaults: { ease: 'power3.inOut' },
+    onComplete: () => {
+      activePage.value = 'journey'
+      isTransitioning.value = false
+      hasTransitioned.value = true
+      showReadingLogPage.value = false
+      showDreamConstellationPage.value = false
+      showDreamAtlasPage.value = false
+      showFinalSilhouettePage.value = false
+      dreamSkyBookId.value = null
+      shouldMountBook.value = false
+      startJourneyScene()
+    },
+  })
+
+  gsap.set(journeySceneRef.value, {
+    autoAlpha: 0,
+    scale: 1.04,
+    yPercent: 8,
+    filter: 'blur(14px)',
+  })
+
+  transitionTween
+    .to('.dream-atlas', {
+      autoAlpha: 0,
+      y: -16,
+      duration: 0.52,
+      ease: 'power2.in',
+    }, 0)
+    .to(bookSceneRef.value, {
+      autoAlpha: 0,
+      scale: 1.04,
+      yPercent: 6,
+      filter: 'blur(14px)',
+      duration: 0.68,
+    }, 0.12)
+    .to(journeySceneRef.value, {
+      autoAlpha: 1,
+      scale: 1,
+      yPercent: 0,
+      filter: 'blur(0px)',
+      duration: 0.88,
+      ease: 'power3.out',
+    }, 0.34)
+}
+
+const dismissFinalSilhouetteToJourney = (): void => {
+  if (isTransitioning.value || !journeySceneRef.value || !bookSceneRef.value) {
+    return
+  }
+
+  concealUnderlyingScenes()
+  isTransitioning.value = true
+  transitionTween?.kill()
+
+  transitionTween = gsap.timeline({
+    defaults: { ease: 'power3.inOut' },
+    onComplete: () => {
+      activePage.value = 'journey'
+      isTransitioning.value = false
+      hasTransitioned.value = true
+      showReadingLogPage.value = false
+      showDreamConstellationPage.value = false
+      showDreamAtlasPage.value = false
+      showFinalSilhouettePage.value = false
+      dreamSkyBookId.value = null
+      shouldMountBook.value = false
+      startJourneyScene()
+    },
+  })
+
+  gsap.set(journeySceneRef.value, {
+    autoAlpha: 0,
+    scale: 1.04,
+    yPercent: 8,
+    filter: 'blur(14px)',
+  })
+
+  transitionTween
+    .to('.final-silhouette', {
+      autoAlpha: 0,
+      y: -16,
+      duration: 0.56,
+      ease: 'power2.in',
+    }, 0)
+    .to(bookSceneRef.value, {
+      autoAlpha: 0,
+      scale: 1.04,
+      yPercent: 6,
+      filter: 'blur(14px)',
+      duration: 0.68,
+    }, 0.12)
+    .to(journeySceneRef.value, {
+      autoAlpha: 1,
+      scale: 1,
+      yPercent: 0,
+      filter: 'blur(0px)',
+      duration: 0.88,
+      ease: 'power3.out',
+    }, 0.34)
+}
+
 const returnToFlowerFromJourney = (): void => {
   if (isTransitioning.value || !journeySceneRef.value) {
     return
@@ -1524,6 +2450,8 @@ const returnToFlowerFromJourney = (): void => {
       isTransitioning.value = false
       submittedSignatureData.value = null
       recognizedSignatureText.value = ''
+      signatureConfidence.value = 0
+      signatureProgressMessage.value = ''
       finalProfileName.value = ''
       startPetalScene()
     },
@@ -1566,6 +2494,8 @@ const restartFromFinalScene = (): void => {
       isTransitioning.value = false
       submittedSignatureData.value = null
       recognizedSignatureText.value = ''
+      signatureConfidence.value = 0
+      signatureProgressMessage.value = ''
       finalProfileName.value = ''
       startPetalScene()
     },
@@ -1642,12 +2572,18 @@ onBeforeUpdate(() => {
   transitionParticleRefs.value = []
   wishParticleRefs.value = []
   journeyCardRefs.value = []
+  journeyDustRefs.value = []
 })
 
 onMounted(() => {
+  loadReadJourneyIds()
   prepareFlowerScene()
   resizeSignatureCanvas()
   startPetalScene()
+
+  if (!mockRecognizerEnabled.value) {
+    void warmUpRecognizer(handleRecognizerProgress)
+  }
 
   resizeHandler = () => {
     if (resizeTimer !== null) {
@@ -1694,7 +2630,7 @@ onMounted(() => {
           rotateX: 0,
           filter: 'blur(0px)',
         })
-      } else {
+      } else if (activePage.value === 'journey') {
         gsap.set('.petal-scene', {
           autoAlpha: 0,
           scale: 1.14,
@@ -1718,7 +2654,40 @@ onMounted(() => {
           yPercent: 0,
           filter: 'blur(0px)',
         })
+        gsap.set('.book-scene', {
+          autoAlpha: 0,
+          scale: 1.04,
+          yPercent: 6,
+          filter: 'blur(14px)',
+        })
         layoutJourneyCards(false)
+      } else {
+        gsap.set('.petal-scene', {
+          autoAlpha: 0,
+          scale: 1.14,
+          filter: 'blur(22px)',
+        })
+        gsap.set('.wish-scene', {
+          autoAlpha: 0,
+          scale: 1.05,
+          filter: 'blur(14px)',
+        })
+        gsap.set('.final-scene', {
+          autoAlpha: 0,
+          scale: 0.96,
+          filter: 'blur(14px)',
+        })
+        gsap.set('.journey-scene', {
+          autoAlpha: 0,
+          scale: 1.04,
+          filter: 'blur(14px)',
+        })
+        gsap.set('.book-scene', {
+          autoAlpha: 1,
+          scale: 1,
+          yPercent: 0,
+          filter: 'blur(0px)',
+        })
       }
     }, 180)
   }
@@ -1735,7 +2704,7 @@ onMounted(() => {
       journeyPrev()
     } else if (event.key === 'Enter') {
       event.preventDefault()
-      // 향후 책 진입 액션과 연결 가능
+      // Hook for future “enter book” behavior if needed
     }
   }
   window.addEventListener('keydown', journeyKeyHandler)
@@ -1902,7 +2871,7 @@ const handleFlowerClick = (): void => {
       '.petal-scene',
       {
         scale: 1.14,
-        opacity: 0,
+        autoAlpha: 0,
         filter: 'blur(22px)',
         transformOrigin: '50% 50%',
         duration: 1.24,
@@ -1947,6 +2916,25 @@ onUnmounted(() => {
 
 <template>
   <main class="petal-stage">
+    <div v-if="showAppTopbar" class="app-topbar" role="navigation" aria-label="Main navigation">
+      <nav class="app-nav">
+        <button type="button" @click="activePage = 'flower'">Flower</button>
+        <button type="button" @click="activePage = 'wish'">Wish</button>
+        <button type="button" @click="devJumpToJourney">Journeys</button>
+      </nav>
+      <div class="app-controls">
+        <label style="display:inline-flex;align-items:center;gap:8px">
+          <input
+            type="checkbox"
+            :checked="mockRecognizerEnabled"
+            @change="onMockRecognizerChange"
+          />
+          Mock recognizer
+        </label>
+        <button type="button" @click="loadRecognizer">Load recognizer</button>
+        <span class="sr-only" aria-live="polite">{{ signatureProgressMessage }}</span>
+      </div>
+    </div>
     <section ref="stageRef" class="petal-scene">
       <div class="petal-sky" aria-hidden="true"></div>
 
@@ -2049,31 +3037,90 @@ onUnmounted(() => {
 
       <div ref="wishScrollRef" class="wish-scroll">
         <div class="wish-page">
-          <section class="wish-hero wish-block">
-            <div class="wish-header">
-              <p class="wish-overline">The Second Page</p>
-              <span class="wish-badge">Portal Opened</span>
-            </div>
-            <h1>The Night Garden Awaits</h1>
-            <p class="wish-lead">
-              꽃잎이 내려앉은 길 위에서, 다음 장면의 이야기가 천천히 펼쳐집니다.
+          <section
+            class="wish-signature-block wish-block wish-signature-hero"
+            aria-label="Hero name signature"
+          >
+            <header class="wish-signature-hero-head">
+              <p class="wish-overline wish-overline--minimal">II · Signature</p>
+              <button
+                class="wish-signature-clear"
+                type="button"
+                :disabled="!hasSignature"
+                @click="clearSignature"
+              >
+                Clear
+              </button>
+            </header>
+
+            <h1 class="wish-signature-hero-title">Your signature becomes the hero's name.</h1>
+
+            <p class="wish-signature-desc">
+              Draw one free line—finger or stylus. On submit it becomes the name on your character sheet.
             </p>
+
+            <div
+              class="wish-signature-pad wish-signature-pad--hero"
+              :class="{ 'is-signed': hasSignature }"
+            >
+              <canvas
+                ref="signatureCanvasRef"
+                class="wish-signature-canvas wish-signature-canvas--hero"
+                @pointerdown="startSignature"
+                @pointermove="drawSignature"
+                @pointerup="stopSignature"
+                @pointerleave="stopSignature"
+                @pointercancel="stopSignature"
+              ></canvas>
+              <p v-if="!hasSignature" class="wish-signature-hint">Sign here</p>
+            </div>
+
+            <p class="wish-signature-status">
+              {{
+                hasSignature
+                  ? 'Ready—this stroke will carry into the next scene as their name.'
+                  : 'Nothing captured yet. The canvas below is your name field.'
+              }}
+            </p>
+
+            <p v-if="signatureProgressMessage" class="wish-signature-progress">
+              {{ signatureProgressMessage }}
+            </p>
+
+            <button
+              class="wish-submit-button wish-submit-button--hero"
+              type="button"
+              :disabled="!hasSignature || isTransitioning || isRecognizingSignature"
+              @click="submitSignature"
+            >
+              {{
+                isRecognizingSignature ? 'Reading handwriting…' : 'Confirm hero name'
+              }}
+            </button>
           </section>
 
-          <section class="wish-story-grid wish-block">
-            <button
-              v-for="(card, index) in wishStoryCards"
-              :key="`wish-card-${card.label}`"
-              class="wish-card"
-              type="button"
-              :class="{ 'is-active': index === selectedWishCardIndex }"
-              :aria-pressed="index === selectedWishCardIndex"
-              @click="selectWishCard(index)"
-            >
-              <span class="wish-card-label">{{ card.label }}</span>
-              <h2>{{ card.title }}</h2>
-              <p>{{ card.summary }}</p>
-            </button>
+          <section class="wish-secondary wish-block" aria-label="Story mood">
+            <p class="wish-secondary-overline">Optional · Mood</p>
+            <h2 class="wish-secondary-title">Tune the palette after the name</h2>
+            <p class="wish-secondary-lead">
+              The name is already fixed by your signature. Cards only nudge color and rhythm.
+            </p>
+
+            <div class="wish-story-grid wish-story-grid--nested">
+              <button
+                v-for="(card, index) in wishStoryCards"
+                :key="`wish-card-${card.label}`"
+                class="wish-card"
+                type="button"
+                :class="{ 'is-active': index === selectedWishCardIndex }"
+                :aria-pressed="index === selectedWishCardIndex"
+                @click="selectWishCard(index)"
+              >
+                <span class="wish-card-label">{{ card.label }}</span>
+                <h3>{{ card.title }}</h3>
+                <p>{{ card.summary }}</p>
+              </button>
+            </div>
           </section>
 
           <section class="wish-highlight wish-block">
@@ -2102,51 +3149,6 @@ onUnmounted(() => {
               Return to Flower
             </button>
           </section>
-
-          <section class="wish-signature-block wish-block">
-            <div class="wish-signature-header">
-              <p class="wish-highlight-overline">Signature</p>
-              <button
-                class="wish-signature-clear"
-                type="button"
-                :disabled="!hasSignature"
-                @click="clearSignature"
-              >
-                Clear
-              </button>
-            </div>
-
-            <h2>마지막 페이지에 당신의 서명을 남겨주세요</h2>
-            <p class="wish-signature-desc">
-              손글씨처럼 자유롭게 그릴 수 있습니다. 모바일에서는 손가락으로 바로 서명할 수 있어요.
-            </p>
-
-            <div class="wish-signature-pad" :class="{ 'is-signed': hasSignature }">
-              <canvas
-                ref="signatureCanvasRef"
-                class="wish-signature-canvas"
-                @pointerdown="startSignature"
-                @pointermove="drawSignature"
-                @pointerup="stopSignature"
-                @pointerleave="stopSignature"
-                @pointercancel="stopSignature"
-              ></canvas>
-              <p v-if="!hasSignature" class="wish-signature-hint">Sign here</p>
-            </div>
-
-            <p class="wish-signature-status">
-              {{ hasSignature ? '서명이 저장된 상태입니다.' : '아래 영역에 사인을 그려보세요.' }}
-            </p>
-
-            <button
-              class="wish-submit-button"
-              type="button"
-              :disabled="!hasSignature || isTransitioning || isRecognizingSignature"
-              @click="submitSignature"
-            >
-              {{ isRecognizingSignature ? 'Recognizing...' : 'OK, Submit Signature' }}
-            </button>
-          </section>
         </div>
       </div>
     </section>
@@ -2155,10 +3157,9 @@ onUnmounted(() => {
       <div class="final-glow" aria-hidden="true"></div>
       <div class="final-content">
         <p class="final-overline">Story Character</p>
-        <h1>동화 속 주인공 정보창</h1>
+        <h1>Fairy-tale hero sheet</h1>
         <p class="final-intro">
-          당신이 남긴 서명으로 주인공 이름이 정해졌어요.
-          아래 카드에서 오늘의 동화 주인공 설정을 확인해보세요.
+          Your signature set the hero's name. Adjust details below, then continue when it feels right.
         </p>
 
         <section class="final-fairy-sheet" aria-label="fairy profile sheet">
@@ -2176,28 +3177,31 @@ onUnmounted(() => {
             </label>
             <p class="final-recognized-inline">
               Signature Recognition: <strong>{{ recognizedSignatureText || 'PENDING' }}</strong>
+              <span v-if="signatureConfidence > 0" class="final-confidence-pill">
+                TrOCR · {{ (signatureConfidence * 100).toFixed(1) }}%
+              </span>
             </p>
           </header>
 
           <div class="final-fairy-grid">
             <article class="final-fairy-card">
-              <h3>성격</h3>
-              <p>조용하지만 용감하고, 중요한 순간엔 먼저 손을 내미는 타입.</p>
+              <h3>Temperament</h3>
+              <p>Quiet but brave—the kind who offers a hand first when it matters.</p>
             </article>
 
             <article class="final-fairy-card">
-              <h3>마법 속성</h3>
-              <p>달빛과 꽃잎을 다루는 치유 계열. 밤이 깊을수록 힘이 또렷해짐.</p>
+              <h3>Magic bent</h3>
+              <p>Moonlight-and-petal healing. Sharper when the night goes deep.</p>
             </article>
 
             <article class="final-fairy-card">
-              <h3>동행 친구</h3>
-              <p>별가루를 모으는 작은 여우. 길을 잃으면 먼저 빛을 켜서 안내해줌.</p>
+              <h3>Companion</h3>
+              <p>A small fox gathering stardust—lights the way when you drift.</p>
             </article>
 
             <article class="final-fairy-card">
-              <h3>오늘의 소원</h3>
-              <p>지나간 장면의 마음을 잊지 않고, 다음 장면에서 더 따뜻해지기.</p>
+              <h3>Wish</h3>
+              <p>Keep yesterday’s feeling, grow warmer in whatever comes next.</p>
             </article>
           </div>
 
@@ -2223,19 +3227,72 @@ onUnmounted(() => {
     </section>
 
     <section ref="journeySceneRef" class="journey-scene" aria-label="journey selection scene">
+      <div class="journey-nebula" aria-hidden="true"></div>
+
+      <div class="journey-starfield" aria-hidden="true">
+        <span
+          v-for="(star, index) in journeyStars"
+          :key="`journey-star-${index}`"
+          class="journey-star"
+          :style="{
+            left: `${star.x}%`,
+            top: `${star.y}%`,
+            width: `${star.size}px`,
+            height: `${star.size}px`,
+            '--star-min': star.intensity,
+            '--star-max': Math.min(1, star.intensity + 0.55),
+            animationDuration: `${star.twinkleDuration}s`,
+            animationDelay: `${star.twinkleDelay}s`,
+          }"
+        ></span>
+      </div>
+
       <div class="journey-aurora" aria-hidden="true">
         <span class="journey-aurora-orb journey-aurora-orb-one"></span>
         <span class="journey-aurora-orb journey-aurora-orb-two"></span>
         <span class="journey-aurora-orb journey-aurora-orb-three"></span>
       </div>
 
-      <div class="journey-shell">
+      <div class="journey-moon" aria-hidden="true">
+        <span class="journey-moon-glow"></span>
+        <span class="journey-moon-disc">
+          <span class="journey-moon-crater journey-moon-crater-a"></span>
+          <span class="journey-moon-crater journey-moon-crater-b"></span>
+          <span class="journey-moon-crater journey-moon-crater-c"></span>
+        </span>
+      </div>
+
+      <div class="journey-light-beam" aria-hidden="true"></div>
+
+      <div class="journey-mist" aria-hidden="true">
+        <span class="journey-mist-layer journey-mist-layer-a"></span>
+        <span class="journey-mist-layer journey-mist-layer-b"></span>
+      </div>
+
+      <div class="journey-dust-field" aria-hidden="true">
+        <span
+          v-for="(dust, index) in journeyDust"
+          :key="`journey-dust-${index}`"
+          :ref="setJourneyDustRef"
+          class="journey-dust"
+          :class="`tone-${dust.tone}`"
+          :style="{
+            left: `${dust.x}%`,
+            top: `${dust.y}%`,
+            width: `${dust.size}px`,
+            height: `${dust.size}px`,
+            filter: `blur(${dust.blur}px)`,
+          }"
+        ></span>
+      </div>
+
+      <div ref="journeyScrollRef" class="journey-scroll">
+        <div class="journey-shell">
         <header class="journey-header">
           <p class="journey-overline">The Library of Beginnings</p>
-          <h1>당신의 다음 여정을 골라보세요</h1>
+          <h1>Choose your next journey</h1>
           <p class="journey-lead">
-            한 권을 펼치면 그 챕터의 결을 따라 새로운 장면이 시작됩니다.
-            드래그하거나, 화살표 키로 책장을 넘겨보세요.
+            Open a volume and a new scene follows its spine. Drag the stack or step with the arrow keys.
           </p>
         </header>
 
@@ -2250,6 +3307,11 @@ onUnmounted(() => {
           @wheel="handleJourneyWheel"
         >
           <div class="journey-stage-glow" aria-hidden="true"></div>
+          <div class="journey-pedestal" aria-hidden="true">
+            <span class="journey-pedestal-ring journey-pedestal-ring-outer"></span>
+            <span class="journey-pedestal-ring journey-pedestal-ring-inner"></span>
+            <span class="journey-pedestal-core"></span>
+          </div>
 
           <div class="journey-cards" aria-roledescription="carousel">
             <button
@@ -2257,7 +3319,10 @@ onUnmounted(() => {
               :key="`journey-${book.id}`"
               :ref="setJourneyCardRef"
               class="journey-card"
-              :class="[`journey-tone-${book.tone}`, { 'is-active': index === journeyActiveIndex }]"
+              :class="[
+                `journey-tone-${book.tone}`,
+                { 'is-active': index === journeyActiveIndex, 'is-read': isJourneyBookRead(book.id) },
+              ]"
               type="button"
               :aria-label="`${book.label} – ${book.title}`"
               :aria-current="index === journeyActiveIndex"
@@ -2265,14 +3330,27 @@ onUnmounted(() => {
               @click="selectJourneyCard(index)"
             >
               <span class="journey-card-glow" aria-hidden="true"></span>
+              <span class="journey-card-halo" aria-hidden="true"></span>
               <span class="journey-card-spine" aria-hidden="true"></span>
               <span class="journey-card-cover">
+                <span class="journey-card-texture" aria-hidden="true"></span>
+                <span class="journey-card-pages" aria-hidden="true"></span>
+                <span class="journey-card-frame" aria-hidden="true"></span>
                 <span class="journey-card-corner" aria-hidden="true"></span>
+                <span class="journey-card-shimmer" aria-hidden="true"></span>
+                <span class="journey-card-constellation" aria-hidden="true">
+                  <span class="journey-card-star journey-card-star-a"></span>
+                  <span class="journey-card-star journey-card-star-b"></span>
+                  <span class="journey-card-star journey-card-star-c"></span>
+                </span>
                 <span class="journey-card-label">{{ book.label }}</span>
-                <span class="journey-card-title">{{ book.title }}</span>
-                <span class="journey-card-subtitle">{{ book.subtitle }}</span>
+                <span class="journey-card-plate">
+                  <span class="journey-card-title">{{ book.title }}</span>
+                  <span class="journey-card-subtitle">{{ book.subtitle }}</span>
+                </span>
                 <span class="journey-card-motif">{{ book.motif }}</span>
                 <span class="journey-card-stamp" aria-hidden="true">REVE</span>
+                <span class="journey-card-ribbon" aria-hidden="true"></span>
               </span>
             </button>
           </div>
@@ -2280,7 +3358,7 @@ onUnmounted(() => {
           <button
             class="journey-nav journey-nav-prev"
             type="button"
-            aria-label="이전 책"
+            aria-label="Previous book"
             :disabled="isTransitioning"
             @click="journeyPrev"
           >
@@ -2289,7 +3367,7 @@ onUnmounted(() => {
           <button
             class="journey-nav journey-nav-next"
             type="button"
-            aria-label="다음 책"
+            aria-label="Next book"
             :disabled="isTransitioning"
             @click="journeyNext"
           >
@@ -2305,22 +3383,22 @@ onUnmounted(() => {
 
           <dl class="journey-meta-stats">
             <div>
-              <dt>챕터</dt>
+              <dt>Chapters</dt>
               <dd>{{ selectedJourneyBook.chapters }}</dd>
             </div>
             <div>
-              <dt>읽는 시간</dt>
+              <dt>Read time</dt>
               <dd>{{ selectedJourneyBook.duration }}</dd>
             </div>
             <div>
-              <dt>모티프</dt>
+              <dt>Motif</dt>
               <dd>{{ selectedJourneyBook.motif }}</dd>
             </div>
           </dl>
         </section>
 
         <div class="journey-controls">
-          <div class="journey-indicators" role="tablist" aria-label="여정 책 목록">
+          <div class="journey-indicators" role="tablist" aria-label="Journey volumes">
             <button
               v-for="(book, index) in journeyBooks"
               :key="`journey-dot-${book.id}`"
@@ -2349,9 +3427,261 @@ onUnmounted(() => {
               class="journey-cta-button"
               type="button"
               :disabled="isTransitioning"
-              @click="selectJourneyCard(journeyActiveIndex)"
+              @click="openBookFromJourney"
             >
               <span>Open “{{ selectedJourneyBook.title }}”</span>
+            </button>
+          </div>
+        </div>
+        </div>
+      </div>
+    </section>
+
+    <section ref="bookSceneRef" class="book-scene" aria-label="book reader scene">
+      <BookReader
+        v-if="shouldMountBook"
+        :key="selectedJourneyBook.id"
+        :book="selectedJourneyBook"
+        @close="closeBookToJourney"
+      />
+
+      <div
+        v-if="showReadingLogPage"
+        class="reading-log-shelf"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="reading-log-heading"
+      >
+        <div class="reading-log-shelf-inner">
+          <p class="reading-log-overline">Library record</p>
+          <h2 id="reading-log-heading" class="reading-log-title-page">
+            Volumes you have closed
+          </h2>
+          <p class="reading-log-progress">
+            {{ readJourneyCount }} / {{ journeyBooks.length }} filled in
+          </p>
+
+          <ul class="reading-log-list" aria-label="Journey volumes read">
+            <li
+              v-for="book in journeyBooks"
+              :key="`read-log-${book.id}`"
+              class="reading-log-slot"
+              :class="[
+                `reading-log-tone-${book.tone}`,
+                { 'is-read': isJourneyBookRead(book.id) },
+              ]"
+            >
+              <span class="reading-log-idx">{{ book.label }}</span>
+              <span class="reading-log-line">
+                <template v-if="isJourneyBookRead(book.id)">
+                  <span class="reading-log-title">{{ book.title }}</span>
+                  <span class="reading-log-ink" aria-hidden="true"></span>
+                </template>
+                <template v-else>
+                  <span class="reading-log-blank" aria-hidden="true"></span>
+                </template>
+              </span>
+            </li>
+          </ul>
+
+          <button
+            type="button"
+            class="reading-log-continue"
+            :disabled="isTransitioning"
+            @click="dismissReadingLogToDreamSky"
+          >
+            Continue
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-if="showDreamConstellationPage && dreamSkyBook && dreamSkyConstellation"
+        class="dream-sky"
+        :class="`dream-sky-tone-${dreamSkyBook.tone}`"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="dream-sky-heading"
+      >
+        <div class="dream-sky-bg" aria-hidden="true"></div>
+        <div class="dream-sky-glow" aria-hidden="true"></div>
+        <div class="dream-sky-inner">
+          <svg
+            class="dream-sky-svg"
+            viewBox="0 0 100 56"
+            preserveAspectRatio="xMidYMid meet"
+            aria-hidden="true"
+          >
+            <line
+              v-for="seg in dreamSkyLineSegments"
+              :key="seg.key"
+              class="dream-line"
+              :x1="seg.x1"
+              :y1="seg.y1"
+              :x2="seg.x2"
+              :y2="seg.y2"
+              :stroke-dasharray="seg.len"
+              :stroke-dashoffset="seg.len"
+              :data-len="seg.len"
+            />
+            <circle
+              v-for="(star, si) in dreamSkyConstellation.stars"
+              :key="`dream-star-${si}`"
+              class="dream-star"
+              :cx="star.x"
+              :cy="star.y"
+              r="1.25"
+            />
+          </svg>
+
+          <div class="dream-sky-caption-block">
+            <p class="dream-sky-overline">Wish sky</p>
+            <h2 id="dream-sky-heading" class="dream-sky-heading">
+              You read this dream
+            </h2>
+            <p class="dream-sky-book-title">{{ dreamSkyBook.title }}</p>
+            <p class="dream-sky-book-sub">{{ dreamSkyBook.subtitle }}</p>
+            <p class="dream-sky-note">
+              A new constellation remembers it above the night.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            class="dream-sky-continue"
+            :disabled="isTransitioning"
+            @click="dismissDreamSkyToAtlas"
+          >
+            Continue
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-if="showDreamAtlasPage"
+        class="dream-atlas"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="dream-atlas-heading"
+      >
+        <div class="dream-atlas-bg" aria-hidden="true"></div>
+        <div class="dream-atlas-vignette" aria-hidden="true"></div>
+        <div class="dream-atlas-inner">
+          <div class="dream-atlas-caption">
+            <p class="dream-atlas-overline">Wish sky</p>
+            <h2 id="dream-atlas-heading" class="dream-atlas-heading">
+              Dreams across the night
+            </h2>
+            <p class="dream-atlas-sub">
+              Each silhouette is a volume you may visit — the ones you have read now hold light.
+            </p>
+          </div>
+
+          <svg
+            class="dream-atlas-svg"
+            viewBox="0 0 200 100"
+            preserveAspectRatio="xMidYMid meet"
+            aria-hidden="true"
+          >
+            <g
+              v-for="(book, bi) in journeyBooks"
+              :key="`atlas-${book.id}`"
+              class="dream-atlas-group"
+              :class="[
+                `dream-atlas-tone-${book.tone}`,
+                {
+                  'has-read': isJourneyBookRead(book.id),
+                  'is-latest': book.id === dreamSkyBookId,
+                },
+              ]"
+              :data-book-id="book.id"
+              :transform="atlasGroupTransform(bi)"
+            >
+              <g class="dream-atlas-ghost">
+                <line
+                  v-for="seg in atlasSegments(book.id)"
+                  :key="`ag-${seg.key}`"
+                  class="dream-atlas-ghost-line"
+                  :x1="seg.x1"
+                  :y1="seg.y1"
+                  :x2="seg.x2"
+                  :y2="seg.y2"
+                />
+                <circle
+                  v-for="(star, si) in atlasStars(book.id)"
+                  :key="`ags-${book.id}-${si}`"
+                  class="dream-atlas-ghost-star"
+                  :cx="star.x"
+                  :cy="star.y"
+                  r="1.12"
+                />
+              </g>
+              <g v-if="isJourneyBookRead(book.id)" class="dream-atlas-lit">
+                <line
+                  v-for="seg in atlasSegments(book.id)"
+                  :key="`al-${seg.key}`"
+                  class="dream-atlas-lit-line"
+                  :x1="seg.x1"
+                  :y1="seg.y1"
+                  :x2="seg.x2"
+                  :y2="seg.y2"
+                  :stroke-dasharray="seg.len"
+                  :stroke-dashoffset="seg.len"
+                  :data-len="seg.len"
+                />
+                <circle
+                  v-for="(star, si) in atlasStars(book.id)"
+                  :key="`als-${book.id}-${si}`"
+                  class="dream-atlas-lit-star"
+                  :cx="star.x"
+                  :cy="star.y"
+                  r="1.28"
+                />
+              </g>
+            </g>
+          </svg>
+
+          <button
+            type="button"
+            class="dream-atlas-continue"
+            :disabled="isTransitioning"
+            @click="dismissDreamAtlasToJourney"
+          >
+            {{ allJourneysRead ? 'Reveal final constellation' : 'Continue to shelf' }}
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-if="showFinalSilhouettePage"
+        class="final-silhouette"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="final-silhouette-heading"
+      >
+        <div class="final-silhouette-bg" aria-hidden="true"></div>
+        <div class="final-silhouette-glow" aria-hidden="true"></div>
+        <div class="final-silhouette-inner">
+          <div class="final-silhouette-figure" aria-hidden="true"></div>
+
+          <div class="final-silhouette-panel">
+            <div class="final-silhouette-caption">
+              <p class="final-silhouette-overline">Wish sky</p>
+              <h2 id="final-silhouette-heading" class="final-silhouette-heading">
+                Every dream is now one figure
+              </h2>
+              <p class="final-silhouette-sub">
+                The constellations gather into a single silhouette to remember your journey.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              class="final-silhouette-continue"
+              :disabled="isTransitioning"
+              @click="dismissFinalSilhouetteToJourney"
+            >
+              Continue to shelf
             </button>
           </div>
         </div>
